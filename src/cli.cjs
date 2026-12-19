@@ -50,6 +50,7 @@ const OPTIONS = {
   frameless: { type: "boolean" },
   hidden: { type: "boolean" },
   muted: { type: "boolean" },
+  "click-through": { type: "boolean" },
   ndi: { type: "boolean" },
   omt: { type: "boolean" },
   protocol: { type: "string" },
@@ -134,6 +135,9 @@ Options:
   --hidden                   Hidden window (output only)
   --muted                    Mute the window locally (output still gets audio);
                              --no-muted unmutes with update
+  --click-through            The window ignores the mouse (no hover, clicks or
+                             scrolling); --no-click-through turns it off.
+                             Ctrl+Shift+Alt+M toggles it on all windows
   --audio-output <device>    Play the window's sound on this output device
                              (its name as the OS lists it; "" = default)
   --config <file|->          JSON config file ("-" reads stdin)
@@ -165,6 +169,7 @@ JSON config:
         "transparent": false,
         "frameless": false,
         "muted": false,
+        "clickThrough": false,
         "audioOutput": "",
         "ndi": {
           "enabled": true,
@@ -290,6 +295,7 @@ function normalizeWindowConfig(input) {
     frameless: !!src.frameless,
     hidden: !!src.hidden,
     muted: !!src.muted,
+    clickThrough: !!src.clickThrough,
     audioOutput: text(src.audioOutput).trim(),
     title: text(src.title).trim(),
     ndi: {
@@ -356,6 +362,7 @@ function windowFromOptions(options) {
     frameless: !!options.frameless,
     hidden: !!options.hidden,
     muted: !!options.muted,
+    clickThrough: !!options["click-through"],
     audioOutput: text(options["audio-output"]).trim(),
     title: text(options.title).trim(),
     ndi: undefined,
@@ -430,6 +437,9 @@ function patchFromOptions(options) {
     patch.omtQuality = omtQuality(options.quality, "default");
   }
   if (options.muted !== undefined) patch.muted = !!options.muted;
+  if (options["click-through"] !== undefined) {
+    patch.clickThrough = !!options["click-through"];
+  }
   if (options["audio-output"] !== undefined) {
     patch.audioOutput = text(options["audio-output"]).trim();
   }

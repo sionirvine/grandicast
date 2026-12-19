@@ -123,6 +123,7 @@ test("normalizeWindowConfig applies defaults", () => {
     frameless: false,
     hidden: false,
     muted: false,
+    clickThrough: false,
     audioOutput: "",
     title: "",
     ndi: {
@@ -216,6 +217,27 @@ test("muted can be set from config and toggled with update", () => {
   assert.equal(mute.patch.muted, true);
   const unmute = cli.buildRequest(cli.parseCli(["update", "1", "--no-muted"]));
   assert.equal(unmute.patch.muted, false);
+});
+
+test("clickThrough can be set from config and toggled with update", () => {
+  assert.equal(
+    cli.normalizeWindowConfig({ url: "https://example.com", clickThrough: true })
+      .clickThrough,
+    true,
+  );
+
+  const add = cli.buildRequest(
+    cli.parseCli(["add", "--url", "https://example.com", "--click-through"]),
+    process.cwd(),
+  );
+  assert.equal(add.window.clickThrough, true);
+
+  const on = cli.buildRequest(cli.parseCli(["update", "1", "--click-through"]));
+  assert.equal(on.patch.clickThrough, true);
+  const off = cli.buildRequest(
+    cli.parseCli(["update", "1", "--no-click-through"]),
+  );
+  assert.equal(off.patch.clickThrough, false);
 });
 
 test("audioOutput can be set from config, add, and update", () => {

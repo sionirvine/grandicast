@@ -4,6 +4,7 @@ const {
   app,
   BrowserWindow,
   Menu,
+  globalShortcut,
   ipcMain,
   session,
   screen,
@@ -32,6 +33,12 @@ let controlServer = null;
 let nextWindowId = 1;
 
 const PROTOCOL_LABELS = { ndi: "NDI", omt: "OMT" };
+
+// Toggles click-through on all windows; a click-through window can't open its
+// own right-click menu, so this is the way back that works from anywhere
+const CLICK_THROUGH_HOTKEY = "CommandOrControl+Shift+Alt+M";
+const CLICK_THROUGH_HOTKEY_LABEL =
+  process.platform === "darwin" ? "Cmd+Shift+Alt+M" : "Ctrl+Shift+Alt+M";
 
 function protocolLabel(protocol) {
   return PROTOCOL_LABELS[protocol] || "NDI";
@@ -143,6 +150,7 @@ function panelPayload(id) {
       frameless: !!data.config.frameless,
       hidden: !!data.config.hidden,
       muted: !!data.config.muted,
+      clickThrough: !!data.config.clickThrough,
       audioOutput: data.config.audioOutput || "",
       ndiName: data.config.ndiName || "",
       fps: data.config.fps || 30,
@@ -183,6 +191,8 @@ async function createManagedWindow(config, { notifyPanel = true } = {}) {
 
   win.setContentSize(normalized.width, normalized.height);
   win.webContents.setAudioMuted(normalized.muted);
+  // No { forward: true }: forwarded mouse moves would trigger hover again
+  if (normalized.clickThrough) win.setIgnoreMouseEvents(true);
 
   win.loadURL(normalized.url).catch((err) => {
     console.error(`Failed to load URL ${normalized.url}:`, err.message);
@@ -208,6 +218,7 @@ async function createManagedWindow(config, { notifyPanel = true } = {}) {
       frameless: normalized.frameless,
       hidden: normalized.hidden,
       muted: normalized.muted,
+      clickThrough: normalized.clickThrough,
       audioOutput: normalized.audioOutput,
       title: normalized.title || `Grandicast - Window ${id}`,
       ndiName: normalized.ndi.name,
@@ -359,6 +370,7 @@ function windowSummary(id) {
     frameless: !!data.config.frameless,
     hidden: !!data.config.hidden,
     muted: !!data.config.muted,
+    clickThrough: !!data.config.clickThrough,
     audioOutput: data.config.audioOutput || "",
     title: data.config.title,
     ndiActive: !!data.ndiActive,
@@ -375,6 +387,20 @@ function windowSummary(id) {
 
 function listWindows() {
   return [...browserWindows.keys()].map(windowSummary).filter(Boolean);
+}
+
+/**
+ * Hotkey action: if any window is click-through, turn it off everywhere;
+ * otherwise turn it on for every visible window.
+ */
+async function toggleClickThroughAll() {
+  const live = [...browserWindows].filter(([, d]) => !d.win.isDestroyed());
+  const anyOn = live.some(([, d]) => d.config.clickThrough);
+  for (const [id, d] of live) {
+    if (anyOn ? d.config.clickThrough : !d.config.hidden) {
+      await updateManagedWindow(id, { clickThrough: !anyOn });
+    }
+  }
 }
 
 function resolveWindowId(target) {
@@ -480,6 +506,11 @@ async function updateManagedWindow(id, patch, { notifyPanel = true } = {}) {
   if (patch.muted !== undefined) {
     data.config.muted = !!patch.muted;
     data.win.webContents.setAudioMuted(data.config.muted);
+  }
+
+  if (patch.clickThrough !== undefined) {
+    data.config.clickThrough = !!patch.clickThrough;
+    data.win.setIgnoreMouseEvents(data.config.clickThrough);
   }
 
   if (patch.audioOutput !== undefined) {
@@ -875,6 +906,16 @@ ipcMain.on("window-context-menu", (event, payload) => {
     },
     { label: "Resize", submenu: resizeMenu(id, data) },
     { label: "Audio Output", submenu: audioOutputMenu(id, data, outputs) },
+    {
+      // Only reachable while off: once on, the window gets no right-clicks
+      label: `Click-through (${CLICK_THROUGH_HOTKEY_LABEL} to undo)`,
+      type: "checkbox",
+      checked: !!data.config.clickThrough,
+      click: () =>
+        runMenuAction("Click-through", () =>
+          updateManagedWindow(id, { clickThrough: true }),
+        ),
+    },
     { type: "separator" },
     {
       label: "Stop window",
@@ -1172,6 +1213,20 @@ function main() {
       console.error("[CLI] Failed to start control server:", err.message);
     }
 
+    try {
+      const registered = globalShortcut.register(CLICK_THROUGH_HOTKEY, () =>
+        runMenuAction("Click-through hotkey", toggleClickThroughAll),
+      );
+      if (!registered) {
+        console.warn(
+          `[Hotkey] ${CLICK_THROUGH_HOTKEY_LABEL} is in use by another app; ` +
+            "click-through can still be turned off from the panel or CLI",
+        );
+      }
+    } catch (err) {
+      console.error("[Hotkey] Failed to register:", getErrorMessage(err));
+    }
+
     const showPanel =
       !parsed.options.headless &&
       (parsed.options.panel ||
@@ -1212,6 +1267,11 @@ function main() {
   });
 
   app.on("before-quit", () => {
+    try {
+      globalShortcut.unregisterAll();
+    } catch {
+      // not ready yet
+    }
     for (const [, data] of browserWindows) {
       stopOutput(data);
     }

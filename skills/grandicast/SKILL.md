@@ -94,6 +94,7 @@ Useful add flags:
 - `--hidden` keeps the window off-screen while still streaming it.
 - `--transparent` and `--frameless` change the window appearance.
 - `--muted` silences the window locally while NDI still receives its audio. Use `update <id> --no-muted` to unmute.
+- `--click-through` makes the window ignore the mouse (no hover, clicks or scrolling), e.g. so a YouTube player's controls don't appear in the output. Use `update <id> --no-click-through` to turn it off; the hotkey `Ctrl+Shift+Alt+M` toggles it on all windows. `clickThrough` is the JSON field.
 - `--audio-output "<device name>"` plays the window's sound on that output device (the name as the OS lists it). `--audio-output ""` goes back to the system default.
 - `--audio off|low|balanced|high|max` selects the audio buffer preset. `off` disables audio; `balanced` is the default when NDI audio is enabled.
 

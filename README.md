@@ -15,6 +15,7 @@ This is a proof-of-concept, was made for personal project, that could bypass OBS
 - 🔊 **Audio Support** - Capture and stream tab audio along with video; mute a window locally or send its sound to a chosen output device
 - 🖱️ **Window Menu** - Right-click any window to start/stop its output, switch protocol, reload, change its URL, resize it, pick its audio output, or stop it
 - 🎨 **Transparent Windows** - Support for transparent/frameless windows for overlays
+- 👻 **Click-through** - Make a window ignore the mouse, so hovering over it can't wake a player's controls (e.g. YouTube); `Ctrl+Shift+Alt+M` toggles it on all windows
 - ⚙️ **Configurable Settings** - Customize resolution, FPS, and audio parameters per source
 - 💾 **Settings Persistence** - Your window configurations are saved automatically
 - 🔄 **Live Updates** - Modify URLs and settings without restarting streams
@@ -177,7 +178,7 @@ of the packaged `grandicast` binary.
 
 A bare array of window objects is also accepted. Supported per-window fields:
 `url`, `width`, `height`, `transparent`, `frameless`, `hidden`, `muted`,
-`audioOutput` (an output device name as the OS lists it), `title`, and
+`clickThrough` (the window ignores the mouse), `audioOutput` (an output device name as the OS lists it), `title`, and
 `ndi` (`true`/`false` or an object with `enabled`, `name`, `fps`, `audio`,
 `protocol` and `quality`). `ndi` holds the output settings for both protocols;
 `"protocol": "omt"` sends OMT instead of NDI. `"omt": true` (or an `omt` object
@@ -240,6 +241,11 @@ bun run make --platform=win32 --arch=x64
    - Enter a URL to display
    - Set resolution (width × height)
    - Choose window style (normal, transparent, frameless, hidden)
+   - Turn on click-through if the mouse should pass over the window without
+     touching it. While it is on, the window's right-click menu can't open:
+     turn it off from the control panel, with `grandicast update <id>
+     --no-click-through`, or with the global hotkey `Ctrl+Shift+Alt+M`
+     (`Cmd+Shift+Alt+M` on macOS), which toggles it on all windows
 4. **Start Streaming**:
    - Pick the protocol: NDI or OMT (and the OMT quality)
    - Give your source a name

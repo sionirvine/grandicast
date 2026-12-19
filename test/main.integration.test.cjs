@@ -66,6 +66,17 @@ test("main process command dispatcher handles every CLI command", () => {
   assert.equal(results[12].code, 0);
   assert.match(results[12].stdout, /Grandicast quitting/);
 
+  // update --click-through turns it on for window 1 only; the hotkey turns it
+  // off everywhere, then on for every visible window
+  const ct = result.clickThrough;
+  assert.equal(ct.update.code, 0);
+  assert.equal(ct.hotkeyRegistered, true);
+  assert.deepEqual(ct.states, [
+    [true, false, false],
+    [false, false, false],
+    [true, true, true],
+  ]);
+
   assert.deepEqual(result.sentNdi, [
     "AddedCam",
     "RenamedCam",

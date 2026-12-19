@@ -29,6 +29,7 @@ fs.writeFileSync(
 );
 
 const appEvents = {};
+const shortcuts = {};
 const sentNdi = [];
 const sentOmt = [];
 const omtFrames = { video: 0, audio: 0, destroyed: 0 };
@@ -87,6 +88,9 @@ class FakeWindow extends EventEmitter {
 
   loadFile() {}
   setMenuBarVisibility() {}
+  setIgnoreMouseEvents(ignore) {
+    this.ignoreMouse = !!ignore;
+  }
   setContentSize(width, height) {
     this.width = width;
     this.height = height;
@@ -121,6 +125,13 @@ const fakeElectron = {
   app: fakeApp,
   BrowserWindow: FakeWindow,
   ipcMain: { on: () => {}, handle: () => {} },
+  globalShortcut: {
+    register: (accelerator, handler) => {
+      shortcuts[accelerator] = handler;
+      return true;
+    },
+    unregisterAll: () => {},
+  },
   session: {
     defaultSession: { setDisplayMediaRequestHandler: () => {} },
   },
@@ -245,6 +256,24 @@ async function run(args) {
   );
   results.push(await run(["stop", "2"]));
   results.push(await run(["apply", "--config", mergeConfig, "--merge"]));
+  // Click-through: CLI on, hotkey toggles all off, then on again
+  const clickThrough = { hotkeyRegistered: false, states: [] };
+  const listClickThrough = async () =>
+    JSON.parse((await run(["list", "--json"])).stdout).windows.map(
+      (w) => w.clickThrough,
+    );
+  clickThrough.update = await run(["update", "1", "--click-through"]);
+  clickThrough.states.push(await listClickThrough());
+  const hotkey = shortcuts["CommandOrControl+Shift+Alt+M"];
+  clickThrough.hotkeyRegistered = typeof hotkey === "function";
+  if (hotkey) {
+    hotkey();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    clickThrough.states.push(await listClickThrough());
+    hotkey();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    clickThrough.states.push(await listClickThrough());
+  }
   results.push(await run(["list", "--json"]));
   results.push(await run(["start", "2", "--omt", "--quality", "high"]));
   await new Promise((resolve) => setTimeout(resolve, 150));
@@ -260,6 +289,7 @@ async function run(args) {
   process.stdout.write(
     JSON.stringify({
       results,
+      clickThrough,
       sentNdi,
       sentOmt,
       omtFrames,

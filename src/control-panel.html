@@ -517,6 +517,9 @@
           if (preset.muted !== undefined) {
             $(`muted-${idle}`).checked = !!preset.muted;
           }
+          if (preset.clickThrough !== undefined) {
+            $(`clickthru-${idle}`).checked = !!preset.clickThrough;
+          }
           if (preset.audioOutput !== undefined) {
             setOutputValue(idle, preset.audioOutput);
           }
@@ -557,6 +560,9 @@
         }
         applyProtocolFields(pid, patch);
         if (patch.muted !== undefined) $(`muted-${pid}`).checked = !!patch.muted;
+        if (patch.clickThrough !== undefined) {
+          $(`clickthru-${pid}`).checked = !!patch.clickThrough;
+        }
         if (patch.audioOutput !== undefined) setOutputValue(pid, patch.audioOutput);
         refreshCard(pid);
         persistSettings();
@@ -704,6 +710,18 @@
         </div>
       </div>
 
+      <!-- Click-through -->
+      <div class="fg">
+        <label>Mouse</label>
+        <div class="toggle-row" title="The window ignores hover, clicks and scrolling. Ctrl+Shift+Alt+M toggles it on all windows.">
+          <label class="toggle">
+            <input type="checkbox" id="clickthru-${pid}" ${p.clickThrough ? "checked" : ""}>
+            <span class="toggle-track"></span>
+          </label>
+          <span>Click-through (ignore mouse)</span>
+        </div>
+      </div>
+
       <!-- Audio output device -->
       <div class="fg">
         <label>Audio Output</label>
@@ -833,6 +851,16 @@
           }
           autoSave();
         });
+        // Click-through applies live too
+        $(`clickthru-${pid}`).addEventListener("change", () => {
+          const c = cards.get(pid);
+          if (c && c.windowId) {
+            api.updateWindow(c.windowId, {
+              clickThrough: $(`clickthru-${pid}`).checked,
+            });
+          }
+          autoSave();
+        });
         // Output device also applies live
         fillOutputSelect($(`output-${pid}`));
         $(`output-${pid}`).addEventListener("change", () => {
@@ -918,6 +946,7 @@
         const frameless = $(`frameless-${pid}`).checked;
         const hidden = $(`hidden-${pid}`).checked;
         const muted = $(`muted-${pid}`).checked;
+        const clickThrough = $(`clickthru-${pid}`).checked;
 
         if (!url) {
           $(`url-${pid}`).focus();
@@ -933,6 +962,7 @@
             frameless,
             hidden,
             muted,
+            clickThrough,
             audioOutput: $(`output-${pid}`).value,
             ...ndiSettings(pid),
             title: `Grandicast – Window ${pid}`,
@@ -1098,6 +1128,9 @@
               : false,
             hidden: $(`hidden-${pid}`) ? $(`hidden-${pid}`).checked : false,
             muted: $(`muted-${pid}`) ? $(`muted-${pid}`).checked : false,
+            clickThrough: $(`clickthru-${pid}`)
+              ? $(`clickthru-${pid}`).checked
+              : false,
             audioOutput: $(`output-${pid}`) ? $(`output-${pid}`).dataset.value : "",
             ndiName: $(`ndi-${pid}`) ? $(`ndi-${pid}`).value : "",
             fps: int($(`fps-${pid}`) ? $(`fps-${pid}`).value : 30, 30),
@@ -1145,6 +1178,7 @@
                   frameless: w.frameless,
                   hidden: w.hidden,
                   muted: w.muted,
+                  clickThrough: w.clickThrough,
                   audioOutput: w.audioOutput,
                   ndiName: w.ndiName,
                   fps: w.fps,
