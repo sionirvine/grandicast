@@ -130,8 +130,74 @@ test("normalizeWindowConfig applies defaults", () => {
       name: "",
       fps: 30,
       audio: "off",
+      protocol: "ndi",
+      quality: "default",
     },
   });
+});
+
+test("OMT protocol can be chosen from config, add, start, and update", () => {
+  const fromObject = cli.normalizeWindowConfig({
+    url: "https://example.com",
+    ndi: { name: "Cam", protocol: "OMT", quality: "high" },
+  });
+  assert.equal(fromObject.ndi.enabled, true);
+  assert.equal(fromObject.ndi.protocol, "omt");
+  assert.equal(fromObject.ndi.quality, "high");
+
+  const shorthand = cli.normalizeWindowConfig({
+    url: "https://example.com",
+    omt: { name: "Short", audio: "low" },
+  });
+  assert.equal(shorthand.ndi.enabled, true);
+  assert.equal(shorthand.ndi.protocol, "omt");
+  assert.equal(shorthand.ndi.name, "Short");
+  assert.equal(
+    cli.normalizeWindowConfig({ url: "https://example.com", omt: true }).ndi
+      .protocol,
+    "omt",
+  );
+
+  const flat = cli.normalizeWindowConfig({
+    url: "https://example.com",
+    protocol: "omt",
+    omtQuality: "low",
+  });
+  assert.equal(flat.ndi.protocol, "omt");
+  assert.equal(flat.ndi.quality, "low");
+  assert.equal(flat.ndi.enabled, false);
+
+  assert.throws(
+    () => cli.normalizeWindowConfig({ url: "x", protocol: "srt" }),
+    /protocol/,
+  );
+  assert.throws(
+    () => cli.normalizeWindowConfig({ url: "x", quality: "ultra" }),
+    /quality/,
+  );
+
+  const addOmt = cli.buildRequest(
+    cli.parseCli(["add", "--url", "https://x.test", "--omt", "--quality", "medium"]),
+    process.cwd(),
+  );
+  assert.equal(addOmt.window.ndi.enabled, true);
+  assert.equal(addOmt.window.ndi.protocol, "omt");
+  assert.equal(addOmt.window.ndi.quality, "medium");
+
+  const addProtocol = cli.buildRequest(
+    cli.parseCli(["add", "--url", "https://x.test", "--ndi", "--protocol", "omt"]),
+    process.cwd(),
+  );
+  assert.equal(addProtocol.window.ndi.protocol, "omt");
+
+  const start = cli.buildRequest(cli.parseCli(["start", "1", "--omt"]));
+  assert.equal(start.options.protocol, "omt");
+
+  const update = cli.buildRequest(
+    cli.parseCli(["update", "1", "--protocol", "ndi", "--quality", "high"]),
+  );
+  assert.equal(update.patch.protocol, "ndi");
+  assert.equal(update.patch.omtQuality, "high");
 });
 
 test("muted can be set from config and toggled with update", () => {
@@ -289,6 +355,14 @@ test("buildRequest builds startup and command requests", () => {
     dir,
   );
   assert.equal(forcedNdi.windows[0].ndi.enabled, true);
+  assert.equal(forcedNdi.windows[0].ndi.protocol, "ndi");
+
+  const forcedOmt = cli.buildRequest(
+    cli.parseCli(["--config", file, "--omt"]),
+    dir,
+  );
+  assert.equal(forcedOmt.windows[0].ndi.enabled, true);
+  assert.equal(forcedOmt.windows[0].ndi.protocol, "omt");
 
   assert.equal(cli.buildRequest(cli.parseCli([]), dir).command, "activate");
   assert.equal(

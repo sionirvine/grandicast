@@ -2,7 +2,7 @@
 
 ![Grandicast Main Window](img/demo_ndi_vmix_obs.gif)
 
-An Electron-based application that captures web content (any URL) and broadcasts it as NDI® video sources over your local network. Perfect for integrating web-based graphics, dashboards, visualizations, and interactive content into live video production workflows.
+An Electron-based application that captures web content (any URL) and broadcasts it as NDI® or [Open Media Transport (OMT)](https://www.openmediatransport.org) video sources over your local network. Perfect for integrating web-based graphics, dashboards, visualizations, and interactive content into live video production workflows.
 
 This app is heavily inspired by [Vingester](https://github.com/rse/vingester). it has basically the same features, but with updated libraries. from initial testing, it has a lower latency compared to Vingester, probably due to more updated libraries and updated Chromium backend.
 
@@ -10,14 +10,14 @@ This is a proof-of-concept, was made for personal project, that could bypass OBS
 
 ## Features
 
-- 🎥 **Web to NDI Streaming** - Convert any webpage into an NDI source
+- 🎥 **Web to NDI or OMT Streaming** - Convert any webpage into an NDI or Open Media Transport source, chosen per window
 - 🎛️ **Control Panel** - Manage multiple browser windows from a single interface
 - 🔊 **Audio Support** - Capture and stream tab audio along with video; mute a window locally or send its sound to a chosen output device
-- 🖱️ **Window Menu** - Right-click any window to start/stop NDI, reload, change its URL, resize it, pick its audio output, or stop it
+- 🖱️ **Window Menu** - Right-click any window to start/stop its output, switch protocol, reload, change its URL, resize it, pick its audio output, or stop it
 - 🎨 **Transparent Windows** - Support for transparent/frameless windows for overlays
 - ⚙️ **Configurable Settings** - Customize resolution, FPS, and audio parameters per source
 - 💾 **Settings Persistence** - Your window configurations are saved automatically
-- 🔄 **Live Updates** - Modify URLs and settings without restarting NDI streams
+- 🔄 **Live Updates** - Modify URLs and settings without restarting streams
 - 🌐 **Cross-Window Communication** - BroadcastChannel bridge for multi-window web apps
 
 ## What is NDI?
@@ -30,10 +30,28 @@ NDI® (Network Device Interface) is a standard for video production over IP netw
 - TriCaster
 - Any NDI-compatible receiver
 
+## What is OMT?
+
+[Open Media Transport](https://www.openmediatransport.org) is an open, MIT-licensed
+alternative to NDI for video over IP. Each window picks one protocol: NDI or OMT.
+Receivers include vMix and OBS (with the
+[OMT plugin](https://github.com/openmediatransport/omtplugin)). Grandicast sends raw
+BGRA frames and float planar audio, and libomt compresses video with its VMX
+codec. The `quality` setting (`default`, `low`, `medium`, `high`) controls the
+encoding; `default` lets receivers ask for the quality they need.
+
+- **Discovery** uses DNS-SD (mDNS, UDP 5353). Senders listen on TCP ports
+  6400–6600. Allow both through the firewall. On Linux, discovery needs Avahi.
+- Where multicast is blocked, run the
+  [OMT Discovery Server](https://github.com/openmediatransport/OMTDiscoveryServer)
+  and set `DiscoveryServer` in `C:\ProgramData\OMT\settings.xml` (Windows).
+
 ## Prerequisites
 
 - **Node.js** or **Bun** runtime
 - **NDI SDK** installed on your system (required by the `grandi` native module)
+- **OMT libraries** for OMT output (see [OMT libraries](#omt-libraries)). Without
+  them, NDI keeps working and OMT shows as unavailable.
 - Windows, macOS, or Linux
 
 ## Installation
@@ -49,6 +67,20 @@ Rebuild native modules for Electron:
 ```bash
 bun run rebuild
 ```
+
+### OMT libraries
+
+OMT output loads `libomt` and `libvmx` from `vendor/omt/<platform>-<arch>/`
+through [koffi](https://koffi.dev) (no native rebuild needed). They are not
+checked in.
+
+- **Windows (x64, arm64) and macOS (Apple Silicon):** download the pinned,
+  checksum-verified release with `bun run fetch-omt`.
+- **Linux:** OMT publishes no Linux binaries. Build them from pinned sources
+  with `bash scripts/build-omt-linux.sh`. This needs clang, zlib1g-dev and the
+  .NET 10 SDK.
+
+CI does both, so release builds ship with OMT included.
 
 ## Usage
 
@@ -69,13 +101,14 @@ npm test
 # Control panel UI tests in Chrome
 npm run test:ui
 
-# Real Electron + NDI sender/receiver end-to-end test
+# Real Electron + NDI and OMT sender/receiver end-to-end tests
 npm run test:e2e
 ```
 
 `test:e2e` requires the Electron binary and NDI runtime installed. It starts a
 real NDI stream, receives it locally, then changes size/FPS/name via CLI
-commands and verifies the incoming frames change.
+commands and verifies the incoming frames change. The OMT test does the same
+with an OMT receiver. It is skipped when the OMT libraries are missing.
 
 ### Command Line
 
@@ -95,6 +128,12 @@ grandicast apply --config sources.json
 
 # Add and stream a single URL
 grandicast add --url=https://example.com --ndi --name "Lower Third"
+
+# Same, over Open Media Transport
+grandicast add --url=https://example.com --omt --name "Lower Third" --quality high
+
+# Switch a running window's output to OMT (restarts it if live)
+grandicast update 1 --protocol omt
 
 # Inspect and control running sources
 grandicast list
@@ -127,7 +166,9 @@ of the packaged `grandicast` binary.
         "enabled": true,
         "name": "Scoreboard",
         "fps": 60,
-        "audio": "off"
+        "audio": "off",
+        "protocol": "omt",
+        "quality": "default"
       }
     }
   ]
@@ -137,7 +178,12 @@ of the packaged `grandicast` binary.
 A bare array of window objects is also accepted. Supported per-window fields:
 `url`, `width`, `height`, `transparent`, `frameless`, `hidden`, `muted`,
 `audioOutput` (an output device name as the OS lists it), `title`, and
-`ndi` (`true`/`false` or an object with `enabled`, `name`, `fps`, `audio`).
+`ndi` (`true`/`false` or an object with `enabled`, `name`, `fps`, `audio`,
+`protocol` and `quality`). `ndi` holds the output settings for both protocols;
+`"protocol": "omt"` sends OMT instead of NDI. `"omt": true` (or an `omt` object
+shaped like `ndi`) is shorthand for that. `list --json` reports `protocol`,
+`omtQuality` and, while OMT is live, `outputAddress`: the full `HOST (name)`
+source name receivers connect to.
 `apply` replaces the current set of windows; pass `--merge` to keep existing
 windows. Launching with `--config` starts headless unless `--panel` is also
 passed.
@@ -194,21 +240,24 @@ bun run make --platform=win32 --arch=x64
    - Enter a URL to display
    - Set resolution (width × height)
    - Choose window style (normal, transparent, frameless, hidden)
-4. **Start NDI Streaming**:
-   - Give your NDI source a name
+4. **Start Streaming**:
+   - Pick the protocol: NDI or OMT (and the OMT quality)
+   - Give your source a name
    - Set FPS (frames per second)
    - Enable audio capture if needed
-   - Click "Start NDI"
-5. **View in NDI Receiver** - Your source will appear in any NDI-compatible software on your network
+   - Click "Start NDI" / "Start OMT"
+5. **View in a Receiver** - Your source will appear in any NDI- or OMT-compatible software on your network
 
 ## Architecture
 
 ### Core Components
 
 - **`main.cjs`** - Main Electron process, manages windows and IPC communication
-- **`ndi-manager.cjs`** - Handles NDI streaming via the `grandi` library
+- **`output-manager.cjs`** - Captures a window's frames and audio and feeds them to its sender
+- **`senders/ndi-sender.cjs`** - NDI output via the `grandi` library
+- **`senders/omt-sender.cjs`** and **`omt-binding.cjs`** - OMT output via libomt (koffi FFI)
 - **`cli.cjs`** - CLI argument parsing, JSON config loading, and the local control socket
-- **`control-panel.html`** - Control panel UI for managing windows and NDI sources
+- **`control-panel.html`** - Control panel UI for managing windows and their outputs
 - **`preload-control.cjs`** - Preload script for the control panel
 - **`preload-browser.cjs`** - Preload script for browser windows, includes BroadcastChannel bridge
 
@@ -216,6 +265,7 @@ bun run make --platform=win32 --arch=x64
 
 - **Electron** - Desktop application framework
 - **grandi** - Node.js native bindings for NDI SDK
+- **koffi** - FFI used to call libomt (Open Media Transport)
 - **Bun** - JavaScript runtime and package manager
 - **Electron Forge** - Build and packaging toolchain
 
@@ -228,7 +278,8 @@ Each window supports the following configuration options:
 - **Transparent** - Enable transparent background
 - **Frameless** - Hide window frame/titlebar
 - **Hidden** - Create window without showing it on screen
-- **NDI Name** - Custom name for the NDI source
+- **Protocol** - NDI or OMT, plus the OMT encoding quality
+- **Source Name** - Custom name for the NDI/OMT source
 - **FPS** - Frame rate (e.g., 30, 60)
 - **Audio** - Enable/disable audio capture
 
@@ -236,7 +287,7 @@ Each window supports the following configuration options:
 
 - Video capture uses Electron's `capturePage()` API
 - Audio capture uses Web Audio API with display media loopback
-- NDI frames are sent as BGRA bitmaps at the specified FPS
+- Frames are sent as BGRA bitmaps at the specified FPS (OMT encodes them to VMX)
 - Audio is streamed as 48kHz stereo Float32 planar PCM
 - Settings are persisted to `window-settings.json` in the user data directory
 
@@ -248,4 +299,5 @@ By Felix Adrian
 
 - Built with [Electron](https://www.electronjs.org/)
 - NDI streaming powered by [grandi](https://github.com/tux-tn/grandi)
+- OMT streaming powered by [libomt](https://github.com/openmediatransport/libomt) (MIT)
 - NDI® is a registered trademark of Vizrt Group

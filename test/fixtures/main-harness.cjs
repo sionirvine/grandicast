@@ -30,6 +30,8 @@ fs.writeFileSync(
 
 const appEvents = {};
 const sentNdi = [];
+const sentOmt = [];
+const omtFrames = { video: 0, audio: 0, destroyed: 0 };
 const fakeApp = {
   isPackaged: false,
   _quit: false,
@@ -140,10 +142,37 @@ const fakeGrandi = {
   },
 };
 
+const fakeOmt = {
+  available: true,
+  error: null,
+  used: false,
+  FrameType: { Video: 2, Audio: 4 },
+  Codec: { BGRA: 1, FPA1: 2 },
+  ColorSpace: { BT709: 709 },
+  createSender: (name, quality) => {
+    fakeOmt.used = true;
+    sentOmt.push({ name, quality });
+    return {
+      address: () => `HOST (${name})`,
+      sendFrame: async (frame) => {
+        if (frame.Type === 2) omtFrames.video++;
+        else omtFrames.audio++;
+      },
+      destroy: () => {
+        omtFrames.destroyed++;
+      },
+    };
+  },
+  shutdown: () => {
+    fakeOmt.shutDown = true;
+  },
+};
+
 const originalLoad = Module._load;
 Module._load = function load(request, parent, isMain) {
   if (request === "electron") return fakeElectron;
   if (request === "grandi") return fakeGrandi;
+  if (request.endsWith("omt-binding.cjs")) return fakeOmt;
   return originalLoad.apply(this, arguments);
 };
 
@@ -217,6 +246,11 @@ async function run(args) {
   results.push(await run(["stop", "2"]));
   results.push(await run(["apply", "--config", mergeConfig, "--merge"]));
   results.push(await run(["list", "--json"]));
+  results.push(await run(["start", "2", "--omt", "--quality", "high"]));
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  results.push(await run(["list", "--json"]));
+  results.push(await run(["update", "2", "--protocol", "ndi"]));
+  results.push(await run(["stop", "2"]));
   results.push(await run(["close", "--all"]));
   results.push(await run(["list", "--json"]));
   results.push(await run(["quit"]));
@@ -227,6 +261,8 @@ async function run(args) {
     JSON.stringify({
       results,
       sentNdi,
+      sentOmt,
+      omtFrames,
       appQuit: fakeApp._quit,
       appExit: fakeApp._exit,
     }),

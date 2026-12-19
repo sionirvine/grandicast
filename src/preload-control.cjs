@@ -11,8 +11,17 @@ contextBridge.exposeInMainWorld("grandicast", {
   closeWindow: (id) => ipcRenderer.invoke("close-window", id),
   listWindows: () => ipcRenderer.invoke("list-windows"),
 
-  // NDI control
-  startNdi: (id, ndiName, fps, audioEnabled, audioBufferSize, audioPreset) =>
+  // Network output control (NDI or OMT; the IPC names predate OMT)
+  startNdi: (
+    id,
+    ndiName,
+    fps,
+    audioEnabled,
+    audioBufferSize,
+    audioPreset,
+    protocol,
+    omtQuality,
+  ) =>
     ipcRenderer.invoke("start-ndi", {
       id,
       ndiName,
@@ -20,9 +29,12 @@ contextBridge.exposeInMainWorld("grandicast", {
       audioEnabled,
       audioBufferSize,
       audioPreset,
+      protocol,
+      omtQuality,
     }),
   stopNdi: (id) => ipcRenderer.invoke("stop-ndi", id),
   checkNdi: () => ipcRenderer.invoke("check-ndi"),
+  checkOmt: () => ipcRenderer.invoke("check-omt"),
   getVersion: () => ipcRenderer.invoke("get-version"),
 
   // Settings persistence

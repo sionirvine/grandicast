@@ -9,6 +9,8 @@ const { parseArgs } = require("node:util");
 const pkg = require("../package.json");
 
 const AUDIO_PRESETS = new Set(["off", "low", "balanced", "high", "max"]);
+const PROTOCOLS = new Set(["ndi", "omt"]);
+const OMT_QUALITIES = new Set(["default", "low", "medium", "high"]);
 const MAX_REQUEST_BYTES = 5 * 1024 * 1024;
 
 const COMMANDS = new Set([
@@ -49,6 +51,9 @@ const OPTIONS = {
   hidden: { type: "boolean" },
   muted: { type: "boolean" },
   ndi: { type: "boolean" },
+  omt: { type: "boolean" },
+  protocol: { type: "string" },
+  quality: { type: "string" },
   merge: { type: "boolean" },
   all: { type: "boolean" },
   json: { type: "boolean" },
@@ -103,25 +108,31 @@ Commands:
   add [options]              Create and optionally start a window
   update <id|name> [options] Update a running window
   reload <id|name>           Reload a window's page
-  start <id|name> [options]  Start NDI output (alias: start-ndi)
-  stop <id|name> [--all]     Stop NDI output (alias: stop-ndi)
+  start <id|name> [options]  Start NDI/OMT output (alias: start-ndi)
+  stop <id|name> [--all]     Stop NDI/OMT output (alias: stop-ndi)
   close <id|name> [--all]    Close a window (alias: rm, remove)
   apply --config <file|->    Apply a JSON config (replaces by default)
   quit                       Quit Grandicast (alias: shutdown)
 
 Options:
   --url=<url>                Page URL (see "URLs on Windows" below)
-  --name <name>              NDI source name
+  --name <name>              NDI/OMT source name
   --width <px>               Window width (default: 1280)
   --height <px>              Window height (default: 720)
   --title <text>             Window title
-  --fps <n>                  NDI frame rate (default: 30)
+  --fps <n>                  Output frame rate (default: 30)
   --audio <preset>           off | low | balanced | high | max
-  --ndi                      Start NDI when adding a window or applying config
+  --protocol <ndi|omt>       Network protocol: NDI (default) or Open Media
+                             Transport
+  --quality <q>              OMT encoding quality: default | low | medium |
+                             high ("default" lets receivers choose)
+  --ndi                      Start output when adding a window or applying
+                             config
+  --omt                      Same as --ndi --protocol omt
   --transparent              Transparent window background
   --frameless                Frameless window
-  --hidden                   Hidden window (NDI only)
-  --muted                    Mute the window locally (NDI still gets audio);
+  --hidden                   Hidden window (output only)
+  --muted                    Mute the window locally (output still gets audio);
                              --no-muted unmutes with update
   --audio-output <device>    Play the window's sound on this output device
                              (its name as the OS lists it; "" = default)
@@ -159,13 +170,18 @@ JSON config:
           "enabled": true,
           "name": "My Source",
           "fps": 30,
-          "audio": "balanced"
+          "audio": "balanced",
+          "protocol": "ndi",
+          "quality": "default"
         }
       }
     ]
   }
 
   A bare array of window objects is also accepted. "ndi" may be true/false.
+  "ndi" holds the output settings for either protocol; "protocol": "omt"
+  sends Open Media Transport instead ("quality" only applies to OMT).
+  "omt": true (or an object like "ndi") is shorthand for that.
   Launching with --config starts headless unless --panel is also passed.`;
 }
 
@@ -188,6 +204,24 @@ function audioPreset(value, fallback) {
   return normalized;
 }
 
+function protocolName(value, fallback) {
+  if (value === undefined || value === null || value === "") return fallback;
+  const normalized = String(value).toLowerCase();
+  if (!PROTOCOLS.has(normalized)) {
+    throw new Error(`protocol must be one of: ${[...PROTOCOLS].join(", ")}`);
+  }
+  return normalized;
+}
+
+function omtQuality(value, fallback) {
+  if (value === undefined || value === null || value === "") return fallback;
+  const normalized = String(value).toLowerCase();
+  if (!OMT_QUALITIES.has(normalized)) {
+    throw new Error(`quality must be one of: ${[...OMT_QUALITIES].join(", ")}`);
+  }
+  return normalized;
+}
+
 function text(value, fallback = "") {
   return typeof value === "string" ? value : fallback;
 }
@@ -197,7 +231,9 @@ function normalizeWindowConfig(input) {
   const url = text(src.url).trim();
   if (!url) throw new Error('Window config requires a non-empty "url"');
 
-  const ndiRaw = src.ndi;
+  // "omt" is shorthand for the "ndi" output settings with protocol "omt"
+  const omtShorthand = src.ndi === undefined && src.omt !== undefined;
+  const ndiRaw = omtShorthand ? src.omt : src.ndi;
   const ndiObject =
     ndiRaw && typeof ndiRaw === "object" ? ndiRaw : null;
   const ndiEnabled =
@@ -206,6 +242,22 @@ function normalizeWindowConfig(input) {
       : typeof ndiRaw === "boolean"
         ? ndiRaw
         : false;
+  const protocol = omtShorthand
+    ? "omt"
+    : protocolName(
+        ndiObject && ndiObject.protocol !== undefined
+          ? ndiObject.protocol
+          : src.protocol,
+        "ndi",
+      );
+  const quality = omtQuality(
+    ndiObject && ndiObject.quality !== undefined
+      ? ndiObject.quality
+      : src.quality !== undefined
+        ? src.quality
+        : src.omtQuality,
+    "default",
+  );
 
   const ndiName = text(
     ndiObject && ndiObject.name !== undefined
@@ -245,6 +297,8 @@ function normalizeWindowConfig(input) {
       name: ndiName,
       fps,
       audio,
+      protocol,
+      quality,
     },
   };
 }
@@ -314,13 +368,20 @@ function windowFromOptions(options) {
   if (options.audio !== undefined) {
     window.audio = audioPreset(options.audio, "off");
   }
+  const protocol = options.omt
+    ? "omt"
+    : protocolName(options.protocol, "ndi");
+  window.protocol = protocol;
+  window.quality = omtQuality(options.quality, "default");
 
-  if (options.ndi) {
+  if (options.ndi || options.omt) {
     window.ndi = {
       enabled: true,
       name: text(options.name).trim(),
       fps: positiveInt(options.fps, 30, "fps"),
       audio: audioPreset(options.audio, "balanced"),
+      protocol,
+      quality: window.quality,
     };
   }
 
@@ -335,6 +396,13 @@ function ndiOptions(options) {
   }
   if (options.audio !== undefined) {
     out.audioPreset = audioPreset(options.audio, "off");
+  }
+  if (options.omt) out.protocol = "omt";
+  else if (options.protocol !== undefined) {
+    out.protocol = protocolName(options.protocol, "ndi");
+  }
+  if (options.quality !== undefined) {
+    out.omtQuality = omtQuality(options.quality, "default");
   }
   return out;
 }
@@ -354,6 +422,13 @@ function patchFromOptions(options) {
   if (options.audio !== undefined) {
     patch.audioPreset = audioPreset(options.audio, "off");
   }
+  if (options.omt) patch.protocol = "omt";
+  else if (options.protocol !== undefined) {
+    patch.protocol = protocolName(options.protocol, "ndi");
+  }
+  if (options.quality !== undefined) {
+    patch.omtQuality = omtQuality(options.quality, "default");
+  }
   if (options.muted !== undefined) patch.muted = !!options.muted;
   if (options["audio-output"] !== undefined) {
     patch.audioOutput = text(options["audio-output"]).trim();
@@ -371,10 +446,14 @@ function requireTarget(parsed) {
 }
 
 function withNdiFlag(windows, options) {
-  if (!options.ndi) return windows;
+  if (!options.ndi && !options.omt) return windows;
   return windows.map((w) => ({
     ...w,
-    ndi: { ...w.ndi, enabled: true },
+    ndi: {
+      ...w.ndi,
+      enabled: true,
+      ...(options.omt ? { protocol: "omt" } : {}),
+    },
   }));
 }
 
@@ -610,16 +689,21 @@ async function sendRequest(socketPath, request, { retries = 20, delay = 100 } = 
   }
 }
 
+/** "NDI" or "OMT" for a window summary or start/stop result */
+function protocolLabel(data) {
+  return data && data.protocol === "omt" ? "OMT" : "NDI";
+}
+
 function formatList(windows) {
   if (windows.length === 0) return "No windows.\n";
   const rows = windows.map((w) => [
     String(w.id),
-    w.ndiActive ? "ndi" : "running",
+    w.ndiActive ? w.protocol || "ndi" : "running",
     w.ndiName || "-",
     `${w.width}x${w.height}`,
     w.url,
   ]);
-  const headers = ["ID", "STATE", "NDI NAME", "SIZE", "URL"];
+  const headers = ["ID", "STATE", "SOURCE NAME", "SIZE", "URL"];
   const widths = headers.map((h, i) =>
     Math.max(h.length, ...rows.map((r) => r[i].length)),
   );
@@ -645,7 +729,7 @@ function printResult(request, parsed, data, out) {
       out.write(`Created window ${w.id} (${w.url})\n`);
       if (w.ndiActive) {
         out.write(
-          `NDI started as "${w.ndiName}" at ${w.fps} fps (audio: ${w.audioPreset}).\n`,
+          `${protocolLabel(w)} started as "${w.ndiName}" at ${w.fps} fps (audio: ${w.audioPreset}).\n`,
         );
       }
       break;
@@ -658,18 +742,18 @@ function printResult(request, parsed, data, out) {
     }
     case "start":
       out.write(
-        `NDI started for window ${data.id} as "${data.ndiName}" at ${data.fps} fps (audio: ${data.audioPreset}).\n`,
+        `${protocolLabel(data)} started for window ${data.id} as "${data.ndiName}" at ${data.fps} fps (audio: ${data.audioPreset}).\n`,
       );
       break;
     case "stop":
       if (data.ids) {
         out.write(
           data.ids.length
-            ? `Stopped NDI for windows: ${data.ids.join(", ")}.\n`
-            : "No active NDI outputs.\n",
+            ? `Stopped output for windows: ${data.ids.join(", ")}.\n`
+            : "No active outputs.\n",
         );
       } else {
-        out.write(`NDI stopped for window ${data.id}.\n`);
+        out.write(`${protocolLabel(data)} stopped for window ${data.id}.\n`);
       }
       break;
     case "close":
@@ -730,6 +814,8 @@ module.exports = {
   usage,
   version: () => pkg.version,
   normalizeWindowConfig,
+  protocolName,
+  omtQuality,
   normalizeConfig,
   loadConfig,
   buildRequest,

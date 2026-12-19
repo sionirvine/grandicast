@@ -1,11 +1,11 @@
 ---
 name: grandicast
-description: Control Grandicast from a terminal to stream web pages as NDI sources. Use this skill whenever the user wants to add, update, inspect, stop, or automate browser-based NDI streams, apply a JSON source configuration, run Grandicast headless, or manage NDI windows with the Grandicast CLI, even if they do not explicitly mention "Grandicast" or "NDI".
+description: Control Grandicast from a terminal to stream web pages as NDI or OMT (Open Media Transport) sources. Use this skill whenever the user wants to add, update, inspect, stop, or automate browser-based NDI or OMT streams, apply a JSON source configuration, run Grandicast headless, or manage NDI windows with the Grandicast CLI, even if they do not explicitly mention "Grandicast" or "NDI".
 ---
 
 # Grandicast CLI
 
-Grandicast captures web pages in Electron windows and sends them as NDI sources. Use its CLI to configure and control those windows from a terminal.
+Grandicast captures web pages in Electron windows and sends them as NDI or OMT (Open Media Transport) sources. Each window uses one protocol at a time; NDI is the default. Most flags and JSON fields say "ndi" for historical reasons but apply to whichever protocol the window uses. Use its CLI to configure and control those windows from a terminal.
 
 The CLI talks to one running Grandicast instance over a local control socket. Commands require that instance to already be running. The first instance owns the windows and NDI senders; later invocations forward commands to it.
 
@@ -33,11 +33,14 @@ A window looks like:
   "ndiName": "Scoreboard",
   "fps": 60,
   "audioPreset": "off",
+  "protocol": "ndi",
+  "omtQuality": "default",
+  "outputAddress": "",
   "state": "ndi"
 }
 ```
 
-Use `id` for subsequent commands. A window is not streaming until `ndiActive` is `true`. `state` is `running` when the window exists but NDI is stopped, and `ndi` when NDI is active.
+Use `id` for subsequent commands. A window is not streaming until `ndiActive` is `true`. `state` is `running` when the window exists but its output is stopped, and `ndi` or `omt` while that output is active. `outputAddress` is the full OMT source name (`HOST (name)`) while OMT is live, and empty otherwise.
 
 If `grandicast` is not installed, use the packaged binary or run it from the repository with `bun run start -- <args>`.
 
@@ -84,7 +87,9 @@ Always pass URLs as `--url=<url>` (with `=`). On Windows, Electron refuses to st
 
 Useful add flags:
 
-- `--ndi` starts NDI immediately.
+- `--ndi` starts the output immediately (NDI unless `--protocol omt`).
+- `--omt` is the same as `--ndi --protocol omt`: start an Open Media Transport output.
+- `--protocol ndi|omt` picks the protocol. `--quality default|low|medium|high` sets the OMT encoding quality; `default` lets receivers choose.
 - `--name` sets the NDI source name. Without it, Grandicast uses `Grandicast-<id>`.
 - `--hidden` keeps the window off-screen while still streaming it.
 - `--transparent` and `--frameless` change the window appearance.
@@ -100,7 +105,7 @@ Without `--ndi`, `add` creates the window but does not stream until `start` is c
 grandicast update 1 --width 1280 --height 720 --fps 30
 ```
 
-`update` accepts `--url=<url>`, `--width`, `--height`, `--title`, `--name`, `--fps`, and `--audio`. Resolution and FPS changes apply live while NDI is active. Changing the NDI name or audio preset while active restarts the sender, so the source may disappear briefly and reappear under the new name.
+`update` accepts `--url=<url>`, `--width`, `--height`, `--title`, `--name`, `--fps`, `--audio`, `--protocol` and `--quality`. Switching protocol (or OMT quality) while active restarts the output on the new setting. Resolution and FPS changes apply live while NDI is active. Changing the NDI name or audio preset while active restarts the sender, so the source may disappear briefly and reappear under the new name.
 
 ### Start, stop, reload, and close
 
@@ -151,7 +156,7 @@ Use `--config` for repeatable multi-source setups. A bare array or a `windows` o
 }
 ```
 
-`ndi` may be a boolean or an object. `ndi: true` starts NDI with a generated name and balanced audio. Use `ndi: false` or omit it to create the window without streaming. `--ndi` on the command line forces NDI on for every window in a config.
+`ndi` may be a boolean or an object. `ndi: true` starts NDI with a generated name and balanced audio. Add `"protocol": "omt"` (and optionally `"quality"`) to the object to send OMT instead; `"omt": true` or an `omt` object shaped like `ndi` is shorthand. `--omt` on the command line forces OMT output on for every window in a config. Use `ndi: false` or omit it to create the window without streaming. `--ndi` on the command line forces NDI on for every window in a config.
 
 Apply configuration to a running instance:
 

@@ -8,7 +8,8 @@
     "start": "bunx electron .",
     "test": "node --test test/cli.test.cjs test/main.integration.test.cjs",
     "test:ui": "node test/run-ui-tests.cjs",
-    "test:e2e": "node --test test/ndi.e2e.test.cjs",
+    "test:e2e": "node --test test/ndi.e2e.test.cjs test/omt.e2e.test.cjs",
+    "fetch-omt": "node scripts/fetch-omt.cjs",
     "rebuild": "bunx electron-rebuild -f -w grandi",
     "package": "bunx electron-forge package",
     "make": "bunx electron-forge make",
@@ -17,7 +18,7 @@
     "release": "electron-builder --windows --linux --publish always"
   },
   "author": "Felix Adrian",
-  "description": "Electron application that captures web content from any URL and broadcasts it as NDI video sources for live video production workflows",
+  "description": "Electron application that captures web content from any URL and broadcasts it as NDI or OMT (Open Media Transport) video sources for live video production workflows",
   "license": "Apache-2.0",
   "config": {
     "forge": {
@@ -58,7 +59,8 @@
     }
   },
   "dependencies": {
-    "grandi": "^2.0.2"
+    "grandi": "^2.0.2",
+    "koffi": "^3.5.1"
   },
   "devDependencies": {
     "@electron-forge/cli": "^8.0.1",

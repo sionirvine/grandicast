@@ -11,7 +11,8 @@ const {
 const path = require("path");
 const fs = require("fs");
 const { spawn } = require("child_process");
-const NdiManager = require("./ndi-manager.cjs");
+const OutputManager = require("./output-manager.cjs");
+const omt = require("./omt-binding.cjs");
 const cli = require("./cli.cjs");
 
 const AUDIO_BUFFER_PRESETS = {
@@ -21,10 +22,30 @@ const AUDIO_BUFFER_PRESETS = {
   max: 8192,
 };
 
-const browserWindows = new Map(); // windowId → { win, config, ndiManager, ndiActive }
+// windowId → { win, config, output, ndiActive }. "ndi" names (ndiActive,
+// ndiName) are kept for the CLI/IPC API but cover both protocols.
+const browserWindows = new Map();
+// Output stops still waiting for their native sends to finish
+const pendingStops = new Set();
 let controlPanel = null;
 let controlServer = null;
 let nextWindowId = 1;
+
+const PROTOCOL_LABELS = { ndi: "NDI", omt: "OMT" };
+
+function protocolLabel(protocol) {
+  return PROTOCOL_LABELS[protocol] || "NDI";
+}
+
+/** Stops a window's output without waiting, remembering it for quit. */
+function stopOutput(data) {
+  const promise = data.output.stop().catch((err) => {
+    console.error("[Output] Stop failed:", getErrorMessage(err));
+  });
+  pendingStops.add(promise);
+  promise.finally(() => pendingStops.delete(promise));
+  return promise;
+}
 
 // ── Settings persistence ─────────────────────────────────────────────────────
 function getSettingsPath() {
@@ -85,7 +106,7 @@ function createControlPanel() {
 
   controlPanel.on("closed", () => {
     for (const [, data] of browserWindows) {
-      data.ndiManager.stop();
+      stopOutput(data);
       if (!data.win.isDestroyed()) data.win.close();
     }
     browserWindows.clear();
@@ -126,6 +147,8 @@ function panelPayload(id) {
       ndiName: data.config.ndiName || "",
       fps: data.config.fps || 30,
       audioPreset: data.config.audioPreset || "off",
+      protocol: data.config.protocol || "ndi",
+      omtQuality: data.config.omtQuality || "default",
     },
     ndiActive: !!data.ndiActive,
   };
@@ -173,7 +196,7 @@ async function createManagedWindow(config, { notifyPanel = true } = {}) {
     });
   }
 
-  const ndiManager = new NdiManager(id, win);
+  const output = new OutputManager(id, win);
 
   browserWindows.set(id, {
     win,
@@ -190,8 +213,10 @@ async function createManagedWindow(config, { notifyPanel = true } = {}) {
       ndiName: normalized.ndi.name,
       fps: normalized.ndi.fps,
       audioPreset: normalized.ndi.audio,
+      protocol: normalized.ndi.protocol,
+      omtQuality: normalized.ndi.quality,
     },
-    ndiManager,
+    output,
     ndiActive: false,
     audioEnabled: false,
     audioBufferSize: 4096,
@@ -209,7 +234,7 @@ async function createManagedWindow(config, { notifyPanel = true } = {}) {
   win.on("closed", () => {
     const data = browserWindows.get(id);
     if (data) {
-      data.ndiManager.stop();
+      stopOutput(data);
       browserWindows.delete(id);
     }
     notifyControlPanel("window-closed", id);
@@ -239,14 +264,18 @@ async function startManagedNdi(id, options = {}) {
     Number(options.audioBufferSize) > 0
       ? Number(options.audioBufferSize)
       : AUDIO_BUFFER_PRESETS[audioPreset] || 2048;
+  const protocol = options.protocol || data.config.protocol || "ndi";
+  const omtQuality = options.omtQuality || data.config.omtQuality || "default";
 
-  await data.ndiManager.start(
-    ndiName,
+  await data.output.start({
+    protocol,
+    name: ndiName,
     fps,
-    data.config.width,
-    data.config.height,
-    audioEnabled,
-  );
+    width: data.config.width,
+    height: data.config.height,
+    audio: audioEnabled,
+    quality: omtQuality,
+  });
 
   data.ndiActive = true;
   data.audioEnabled = audioEnabled;
@@ -254,6 +283,8 @@ async function startManagedNdi(id, options = {}) {
   data.config.ndiName = ndiName;
   data.config.fps = fps;
   data.config.audioPreset = audioPreset;
+  data.config.protocol = protocol;
+  data.config.omtQuality = omtQuality;
 
   if (audioEnabled && !data.win.isDestroyed()) {
     data.win.webContents.send("start-audio-capture", {
@@ -267,9 +298,11 @@ async function startManagedNdi(id, options = {}) {
     ndiName,
     fps,
     audioPreset,
+    protocol,
+    omtQuality,
   });
 
-  return { id, ndiName, fps, audioPreset };
+  return { id, ndiName, fps, audioPreset, protocol, omtQuality };
 }
 
 async function stopManagedNdi(id) {
@@ -280,8 +313,8 @@ async function stopManagedNdi(id) {
     data.win.webContents.send("stop-audio-capture");
   }
 
-  await data.ndiManager.stop();
   data.ndiActive = false;
+  await stopOutput(data);
 
   notifyControlPanel("window-ndi", {
     id,
@@ -289,16 +322,18 @@ async function stopManagedNdi(id) {
     ndiName: data.config.ndiName,
     fps: data.config.fps,
     audioPreset: data.config.audioPreset,
+    protocol: data.config.protocol,
+    omtQuality: data.config.omtQuality,
   });
 
-  return { id };
+  return { id, protocol: data.config.protocol };
 }
 
 async function closeManagedWindow(id) {
   const data = browserWindows.get(id);
   if (!data) throw new Error(`Window not found: ${id}`);
 
-  data.ndiManager.stop();
+  stopOutput(data);
   if (data.win.isDestroyed()) {
     browserWindows.delete(id);
     return { id };
@@ -330,7 +365,11 @@ function windowSummary(id) {
     ndiName: data.config.ndiName || `Grandicast-${id}`,
     fps: data.config.fps || 30,
     audioPreset: data.config.audioPreset || "off",
-    state: data.ndiActive ? "ndi" : "running",
+    protocol: data.config.protocol || "ndi",
+    omtQuality: data.config.omtQuality || "default",
+    // Full OMT source name ("HOST (name)") while an OMT output is live
+    outputAddress: data.ndiActive ? data.output.address : "",
+    state: data.ndiActive ? data.config.protocol || "ndi" : "running",
   };
 }
 
@@ -386,8 +425,8 @@ async function updateManagedWindow(id, patch, { notifyPanel = true } = {}) {
     data.config.width = width;
     data.config.height = height;
     if (data.ndiActive) {
-      data.ndiManager.width = width;
-      data.ndiManager.height = height;
+      data.output.width = width;
+      data.output.height = height;
     }
   }
 
@@ -412,7 +451,23 @@ async function updateManagedWindow(id, patch, { notifyPanel = true } = {}) {
       throw new Error("fps must be a positive integer");
     }
     data.config.fps = fps;
-    if (data.ndiActive) data.ndiManager.fps = fps;
+    if (data.ndiActive) data.output.fps = fps;
+  }
+
+  if (patch.protocol !== undefined) {
+    const protocol = cli.protocolName(patch.protocol, "ndi");
+    if (protocol !== data.config.protocol) {
+      data.config.protocol = protocol;
+      if (data.ndiActive) restartNdi = true;
+    }
+  }
+
+  if (patch.omtQuality !== undefined) {
+    const quality = cli.omtQuality(patch.omtQuality, "default");
+    if (quality !== data.config.omtQuality) {
+      data.config.omtQuality = quality;
+      if (data.ndiActive && data.config.protocol === "omt") restartNdi = true;
+    }
   }
 
   if (patch.audioPreset !== undefined) {
@@ -472,6 +527,8 @@ async function applyWindows(windows, { merge = false } = {}) {
         ndiName: config.ndi.name,
         fps: config.ndi.fps,
         audioPreset: config.ndi.audio,
+        protocol: config.ndi.protocol,
+        omtQuality: config.ndi.quality,
       });
     }
   }
@@ -503,6 +560,8 @@ async function dispatchCommand(request) {
           ndiName: window.ndi.name,
           fps: window.ndi.fps,
           audioPreset: window.ndi.audio,
+          protocol: window.ndi.protocol,
+          omtQuality: window.ndi.quality,
         });
       }
       return { windows: [windowSummary(id)] };
@@ -572,8 +631,8 @@ ipcMain.on("audio-pcm-data", (event, { noSamples, planarBuf }) => {
   const senderId = event.sender.id;
   for (const [, data] of browserWindows) {
     if (!data.win.isDestroyed() && data.win.webContents.id === senderId) {
-      if (data.ndiManager && data.ndiActive) {
-        data.ndiManager.pushAudio(Buffer.from(planarBuf), noSamples);
+      if (data.output && data.ndiActive) {
+        data.output.pushAudio(Buffer.from(planarBuf), noSamples);
       }
       break;
     }
@@ -760,6 +819,22 @@ function audioOutputMenu(id, data, outputs) {
   ];
 }
 
+/** Protocol submenu: switching restarts a live output on the new protocol. */
+function protocolMenu(id, data) {
+  const current = data.config.protocol || "ndi";
+  return Object.entries(PROTOCOL_LABELS).map(([protocol, label]) => {
+    const available = protocol === "omt" ? omt.available : true;
+    return {
+      label: available ? label : `${label} (unavailable)`,
+      type: "radio",
+      checked: protocol === current,
+      enabled: available || protocol === current,
+      click: () =>
+        runMenuAction("Protocol", () => updateManagedWindow(id, { protocol })),
+    };
+  });
+}
+
 ipcMain.on("window-context-menu", (event, payload) => {
   const found = findWindowBySender(event.sender);
   if (!found) return;
@@ -768,16 +843,18 @@ ipcMain.on("window-context-menu", (event, payload) => {
     ? payload.outputs.filter((l) => typeof l === "string" && l)
     : [];
 
+  const label = protocolLabel(data.config.protocol);
   const menu = Menu.buildFromTemplate([
     data.ndiActive
       ? {
-          label: "Stop NDI",
-          click: () => runMenuAction("Stop NDI", () => stopManagedNdi(id)),
+          label: `Stop ${label}`,
+          click: () => runMenuAction(`Stop ${label}`, () => stopManagedNdi(id)),
         }
       : {
-          label: "Start NDI",
-          click: () => runMenuAction("Start NDI", () => startManagedNdi(id)),
+          label: `Start ${label}`,
+          click: () => runMenuAction(`Start ${label}`, () => startManagedNdi(id)),
         },
+    { label: "Protocol", submenu: protocolMenu(id, data) },
     {
       label: "Reload",
       click: () => {
@@ -923,6 +1000,12 @@ ipcMain.handle("check-ndi", async () => {
     return { available: false, error: e.message };
   }
 });
+
+ipcMain.handle("check-omt", async () =>
+  omt.available
+    ? { available: true }
+    : { available: false, error: omt.error },
+);
 
 ipcMain.handle("get-version", async () => app.getVersion());
 
@@ -1108,13 +1191,29 @@ function main() {
     }
   });
 
+  // Once every OMT sender is destroyed, stop libomt's discovery and logging
+  // threads. Windows are already closed here; app.quit() would not run again
+  // after will-quit was prevented, so finish with app.exit().
+  app.on("will-quit", (event) => {
+    if (!omt.used) return;
+    event.preventDefault();
+    Promise.allSettled([...pendingStops]).then(() => {
+      try {
+        omt.shutdown();
+      } catch (err) {
+        console.error("[OMT] Shutdown failed:", getErrorMessage(err));
+      }
+      app.exit(0);
+    });
+  });
+
   app.on("window-all-closed", () => {
     /* keep running until the control panel closes or quit is requested */
   });
 
   app.on("before-quit", () => {
     for (const [, data] of browserWindows) {
-      data.ndiManager.stop();
+      stopOutput(data);
     }
     if (controlServer) {
       controlServer.close();
