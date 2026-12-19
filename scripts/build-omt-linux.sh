@@ -47,6 +47,12 @@ fetch libomt "$LIBOMT_COMMIT"
 echo "[build-omt] Building libvmx ($arch)"
 (cd "$work/libvmx/build" && bash "./buildlinux$arch.sh")
 
+# libomt.sln holds only libomt, which references the built libomtnet.dll by
+# path (../libomtnet/bin/Release/netstandard2.0/), so build that first. Only
+# netstandard2.0: its other target, net40, is a .NET Framework build
+echo "[build-omt] Building libomtnet"
+dotnet build "$work/libomtnet/libomtnet.csproj" -c Release -f netstandard2.0
+
 echo "[build-omt] Building libomt ($arch) with Native AOT"
 (cd "$work/libomt/build" && bash "./buildlinux$arch.sh")
 
