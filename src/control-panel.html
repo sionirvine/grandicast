@@ -353,6 +353,7 @@
       <h1>Gra<span class="accent">ndi</span>cast<span class="app-version" id="app-version"></span></h1>
       <div class="header-right">
         <span class="ndi-badge" id="ndi-badge">…</span>
+        <span class="ndi-badge" id="omt-badge">…</span>
         <button class="add-btn" id="add-btn">+ Add Window</button>
       </div>
     </header>
@@ -368,6 +369,20 @@
       // ── State ────────────────────────────────────────────────────────────────────
       const api = window.grandicast;
       const cards = new Map(); // panelId → { windowId, ndiActive }
+      const PROTOCOL_LABELS = { ndi: "NDI", omt: "OMT" };
+      let omtAvailable = false;
+      /** "NDI" or "OMT" for the card's selected protocol */
+      function protocolLabel(pid) {
+        const sel = $(`proto-${pid}`);
+        return PROTOCOL_LABELS[sel ? sel.value : "ndi"] || "NDI";
+      }
+      /** Applies protocol/quality fields from a window payload to a card */
+      function applyProtocolFields(pid, src) {
+        if (src.protocol !== undefined) $(`proto-${pid}`).value = src.protocol;
+        if (src.omtQuality !== undefined) {
+          $(`quality-${pid}`).value = src.omtQuality;
+        }
+      }
       let nextPanel = 1;
 
       const container = document.getElementById("container");
@@ -415,6 +430,21 @@
           }
         })();
 
+        (async () => {
+          const badge = document.getElementById("omt-badge");
+          try {
+            const info = api.checkOmt ? await api.checkOmt() : null;
+            omtAvailable = !!(info && info.available);
+            badge.textContent = omtAvailable ? "OMT ✓" : "OMT unavailable";
+            badge.className = omtAvailable ? "ndi-badge ok" : "ndi-badge fail";
+            badge.title = (info && info.error) || "";
+          } catch (e) {
+            console.error("OMT check failed:", e);
+            badge.textContent = "OMT unavailable";
+            badge.className = "ndi-badge fail";
+          }
+        })();
+
         // ── Listen for external window changes ─────────────────────────────────────
         api.onWindowClosed((windowId) => handleWindowClosed(windowId));
         api.onWindowCreated((payload) => {
@@ -433,6 +463,7 @@
         const badge = document.getElementById("ndi-badge");
         badge.textContent = "API unavailable";
         badge.className = "ndi-badge fail";
+        document.getElementById("omt-badge").style.display = "none";
       }
 
       function findByWindowId(windowId) {
@@ -486,6 +517,9 @@
           if (preset.muted !== undefined) {
             $(`muted-${idle}`).checked = !!preset.muted;
           }
+          if (preset.clickThrough !== undefined) {
+            $(`clickthru-${idle}`).checked = !!preset.clickThrough;
+          }
           if (preset.audioOutput !== undefined) {
             setOutputValue(idle, preset.audioOutput);
           }
@@ -496,6 +530,7 @@
           if (preset.audioPreset !== undefined) {
             $(`audio-${idle}`).value = preset.audioPreset;
           }
+          applyProtocolFields(idle, preset);
           refreshCard(idle);
         } else {
           addCard(preset, { windowId, ndiActive });
@@ -523,7 +558,11 @@
         if (patch.audioPreset !== undefined) {
           $(`audio-${pid}`).value = patch.audioPreset;
         }
+        applyProtocolFields(pid, patch);
         if (patch.muted !== undefined) $(`muted-${pid}`).checked = !!patch.muted;
+        if (patch.clickThrough !== undefined) {
+          $(`clickthru-${pid}`).checked = !!patch.clickThrough;
+        }
         if (patch.audioOutput !== undefined) setOutputValue(pid, patch.audioOutput);
         refreshCard(pid);
         persistSettings();
@@ -545,6 +584,7 @@
         if (payload.audioPreset !== undefined) {
           $(`audio-${pid}`).value = payload.audioPreset;
         }
+        applyProtocolFields(pid, payload);
         refreshCard(pid);
         persistSettings();
       }
@@ -654,7 +694,7 @@
             <input type="checkbox" id="hidden-${pid}" ${p.hidden ? "checked" : ""}>
             <span class="toggle-track"></span>
           </label>
-          <span>Hidden (NDI only)</span>
+          <span>Hidden (output only)</span>
         </div>
       </div>
 
@@ -666,7 +706,19 @@
             <input type="checkbox" id="muted-${pid}" ${p.muted ? "checked" : ""}>
             <span class="toggle-track"></span>
           </label>
-          <span>Mute (still sent to NDI)</span>
+          <span>Mute (still sent to output)</span>
+        </div>
+      </div>
+
+      <!-- Click-through -->
+      <div class="fg">
+        <label>Mouse</label>
+        <div class="toggle-row" title="The window ignores hover, clicks and scrolling. Ctrl+Shift+Alt+M toggles it on all windows.">
+          <label class="toggle">
+            <input type="checkbox" id="clickthru-${pid}" ${p.clickThrough ? "checked" : ""}>
+            <span class="toggle-track"></span>
+          </label>
+          <span>Click-through (ignore mouse)</span>
         </div>
       </div>
 
@@ -676,11 +728,28 @@
         <select id="output-${pid}" class="audio-select" data-value="${esc(p.audioOutput || "")}"></select>
       </div>
 
-      <!-- NDI section -->
-      <div class="section">NDI Output</div>
+      <!-- Network output section -->
+      <div class="section">Network Output</div>
 
       <div class="fg">
-        <label>NDI Name</label>
+        <label>Protocol</label>
+        <select id="proto-${pid}" class="audio-select">
+          <option value="ndi" ${p.protocol !== "omt" ? "selected" : ""}>NDI</option>
+          <option value="omt" ${p.protocol === "omt" ? "selected" : ""}>OMT (Open Media Transport)</option>
+        </select>
+      </div>
+      <div class="fg" id="qualityRow-${pid}">
+        <label>OMT Quality</label>
+        <select id="quality-${pid}" class="audio-select">
+          <option value="default" ${!p.omtQuality || p.omtQuality === "default" ? "selected" : ""}>Default (receivers choose)</option>
+          <option value="low"     ${p.omtQuality === "low" ? "selected" : ""}>Low</option>
+          <option value="medium"  ${p.omtQuality === "medium" ? "selected" : ""}>Medium</option>
+          <option value="high"    ${p.omtQuality === "high" ? "selected" : ""}>High</option>
+        </select>
+      </div>
+
+      <div class="fg">
+        <label>Source Name</label>
         <input type="text" id="ndi-${pid}" value="${esc(p.ndiName || "")}" placeholder="Grandicast-${pid}">
       </div>
       <div class="fg">
@@ -761,6 +830,13 @@
         $(`ndi-${pid}`).addEventListener("input", syncNdiSettings);
         $(`fps-${pid}`).addEventListener("input", syncNdiSettings);
         $(`audio-${pid}`).addEventListener("change", syncNdiSettings);
+        for (const id of [`proto-${pid}`, `quality-${pid}`]) {
+          $(id).addEventListener("change", () => {
+            refreshCard(pid);
+            syncNdiSettings();
+            autoSave();
+          });
+        }
         $(`ndi-${pid}`).addEventListener("input", autoSave);
         $(`fps-${pid}`).addEventListener("input", autoSave);
         $(`tp-${pid}`).addEventListener("change", autoSave);
@@ -772,6 +848,16 @@
           const c = cards.get(pid);
           if (c && c.windowId) {
             api.updateWindow(c.windowId, { muted: $(`muted-${pid}`).checked });
+          }
+          autoSave();
+        });
+        // Click-through applies live too
+        $(`clickthru-${pid}`).addEventListener("change", () => {
+          const c = cards.get(pid);
+          if (c && c.windowId) {
+            api.updateWindow(c.windowId, {
+              clickThrough: $(`clickthru-${pid}`).checked,
+            });
           }
           autoSave();
         });
@@ -844,6 +930,8 @@
           ndiName: $(`ndi-${pid}`).value.trim() || `Grandicast-${pid}`,
           fps: int($(`fps-${pid}`).value, 30),
           audioPreset: $(`audio-${pid}`).value,
+          protocol: $(`proto-${pid}`).value,
+          omtQuality: $(`quality-${pid}`).value,
         };
       }
 
@@ -858,6 +946,7 @@
         const frameless = $(`frameless-${pid}`).checked;
         const hidden = $(`hidden-${pid}`).checked;
         const muted = $(`muted-${pid}`).checked;
+        const clickThrough = $(`clickthru-${pid}`).checked;
 
         if (!url) {
           $(`url-${pid}`).focus();
@@ -873,6 +962,7 @@
             frameless,
             hidden,
             muted,
+            clickThrough,
             audioOutput: $(`output-${pid}`).value,
             ...ndiSettings(pid),
             title: `Grandicast – Window ${pid}`,
@@ -933,11 +1023,13 @@
             audioEnabled,
             audioBufferSize,
             audioPreset,
+            $(`proto-${pid}`).value,
+            $(`quality-${pid}`).value,
           );
           if (result.success) {
             c.ndiActive = true;
           } else {
-            alert("NDI error:\n" + result.error);
+            alert(`${protocolLabel(pid)} error:\n` + result.error);
           }
         }
         refreshCard(pid);
@@ -966,8 +1058,9 @@
         const btnNdi = $(`btnNdi-${pid}`);
 
         // Badge
+        const label = protocolLabel(pid);
         if (c.ndiActive) {
-          badge.textContent = "NDI LIVE";
+          badge.textContent = `${label} LIVE`;
           badge.className = "badge badge-ndi";
         } else if (running) {
           badge.textContent = "RUNNING";
@@ -984,10 +1077,10 @@
         btnNdi.disabled = !running;
 
         if (c.ndiActive) {
-          btnNdi.textContent = "⏹ Stop NDI";
+          btnNdi.textContent = `⏹ Stop ${label}`;
           btnNdi.classList.add("active");
         } else {
-          btnNdi.textContent = "📡 Start NDI";
+          btnNdi.textContent = `📡 Start ${label}`;
           btnNdi.classList.remove("active");
         }
 
@@ -996,6 +1089,10 @@
         $(`frameless-${pid}`).disabled = running;
         $(`hidden-${pid}`).disabled = running;
         $(`audio-${pid}`).disabled = c.ndiActive;
+        $(`proto-${pid}`).disabled = c.ndiActive;
+        $(`quality-${pid}`).disabled = c.ndiActive;
+        $(`qualityRow-${pid}`).style.display =
+          $(`proto-${pid}`).value === "omt" ? "" : "none";
       }
 
       function toggleEmpty() {
@@ -1031,10 +1128,17 @@
               : false,
             hidden: $(`hidden-${pid}`) ? $(`hidden-${pid}`).checked : false,
             muted: $(`muted-${pid}`) ? $(`muted-${pid}`).checked : false,
+            clickThrough: $(`clickthru-${pid}`)
+              ? $(`clickthru-${pid}`).checked
+              : false,
             audioOutput: $(`output-${pid}`) ? $(`output-${pid}`).dataset.value : "",
             ndiName: $(`ndi-${pid}`) ? $(`ndi-${pid}`).value : "",
             fps: int($(`fps-${pid}`) ? $(`fps-${pid}`).value : 30, 30),
             audioPreset: $(`audio-${pid}`) ? $(`audio-${pid}`).value : "off",
+            protocol: $(`proto-${pid}`) ? $(`proto-${pid}`).value : "ndi",
+            omtQuality: $(`quality-${pid}`)
+              ? $(`quality-${pid}`).value
+              : "default",
           });
         }
         return panels;
@@ -1074,10 +1178,13 @@
                   frameless: w.frameless,
                   hidden: w.hidden,
                   muted: w.muted,
+                  clickThrough: w.clickThrough,
                   audioOutput: w.audioOutput,
                   ndiName: w.ndiName,
                   fps: w.fps,
                   audioPreset: w.audioPreset,
+                  protocol: w.protocol,
+                  omtQuality: w.omtQuality,
                 },
                 w.ndiActive,
               );

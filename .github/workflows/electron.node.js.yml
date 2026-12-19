@@ -72,7 +72,29 @@ jobs:
 
     - name: Install Linux packaging tools
       if: matrix.os == 'ubuntu-latest'
-      run: sudo apt-get update && sudo apt-get install -y rpm
+      run: sudo apt-get update && sudo apt-get install -y rpm clang zlib1g-dev
+
+    # Open Media Transport libraries: prebuilt on Windows/macOS, built from
+    # pinned sources on Linux (OMT publishes no Linux binaries)
+    - name: Cache OMT libraries
+      uses: actions/cache@v4
+      with:
+          path: vendor/omt
+          key: omt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-omt.cjs', 'scripts/build-omt-linux.sh') }}
+
+    - name: Setup .NET (for building libomt)
+      if: matrix.os == 'ubuntu-latest'
+      uses: actions/setup-dotnet@v4
+      with:
+          dotnet-version: '10.0.x'
+
+    - name: Build OMT libraries (Linux)
+      if: matrix.os == 'ubuntu-latest'
+      run: bash scripts/build-omt-linux.sh x64
+
+    - name: Fetch OMT libraries
+      if: matrix.os != 'ubuntu-latest'
+      run: node scripts/fetch-omt.cjs
 
     - name: Build
       if: matrix.os != 'macos-latest'

@@ -93,6 +93,7 @@ const testScript = `
       transparent: false,
       frameless: true,
       hidden: true,
+      clickThrough: true,
       ndiName: "Created",
       fps: 60,
       audioPreset: "high"
@@ -105,6 +106,7 @@ const testScript = `
   check("external create adds card", pidCreated !== null);
   check("external create keeps hidden flag", $("hidden-" + pidCreated).checked === true);
   check("external create keeps frameless flag", $("frameless-" + pidCreated).checked === true);
+  check("external create keeps click-through flag", $("clickthru-" + pidCreated).checked === true);
   check("external create persists settings", !!window.__mock.savedSettings && window.__mock.savedSettings.some((p) => p.url === "https://created.test"));
 
   window.__mock.onUpdated({
@@ -115,13 +117,15 @@ const testScript = `
       height: 500,
       ndiName: "Updated",
       fps: 24,
-      audioPreset: "low"
+      audioPreset: "low",
+      clickThrough: false
     },
     ndiActive: false
   });
   await settle();
   check("external update changes url", $("url-" + pidCreated).value === "https://updated.test");
   check("external update changes width", $("w-" + pidCreated).value === "1000");
+  check("external update turns click-through off", $("clickthru-" + pidCreated).checked === false);
 
   window.__mock.onNdi({ id: 20, active: true, ndiName: "Updated", fps: 24, audioPreset: "low" });
   await settle();

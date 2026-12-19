@@ -1,26 +1,29 @@
 "use strict";
 
-let grandi;
-try {
-  grandi = require("grandi");
-} catch (e) {
-  console.warn("[NdiManager] grandi not available:", e.message);
-  grandi = null;
+const NdiSender = require("./senders/ndi-sender.cjs");
+const OmtSender = require("./senders/omt-sender.cjs");
+
+/** protocol → sender class (both take raw BGRA video and float planar audio) */
+const SENDERS = { ndi: NdiSender, omt: OmtSender };
+
+/** Current time as a 100 ns timecode, the unit both NDI and OMT use */
+function now100ns() {
+  return process.hrtime.bigint() / 100n;
 }
 
 /**
- * Manages an NDI sender for a single Electron BrowserWindow.
+ * Manages the network output (NDI or OMT) for a single Electron BrowserWindow.
  *
  * Receives the frames the window paints (webContents.beginFrameSubscription),
- * converts the latest one to a raw BGRA bitmap and pushes it through a grandi
- * sender at the configured FPS. Polling capturePage() every frame instead
+ * converts the latest one to a raw BGRA bitmap and pushes it through the
+ * protocol's sender at the configured FPS. Polling capturePage() every frame instead
  * made hover effects flicker in the on-screen window, so capturePage() is only
  * a fallback for windows that aren't painting (e.g. hidden ones).
  */
 
 // Fall back to capturePage() when no painted frame has arrived for this long
 const FRAME_STALE_MS = 1000;
-class NdiManager {
+class OutputManager {
   /**
    * @param {number} windowId
    * @param {import('electron').BrowserWindow} browserWindow
@@ -29,6 +32,7 @@ class NdiManager {
     this.windowId = windowId;
     this.browserWindow = browserWindow;
     this.sender = null;
+    this.protocol = "ndi";
     this.running = false;
     this._timeout = null;
     this.fps = 30;
@@ -39,6 +43,10 @@ class NdiManager {
     this._audioChannels = 2;
     this._audioLogDone = false;
     this._audioDraining = false;
+
+    /** Sends still running on a native worker thread */
+    this._inflight = new Set();
+    this._generation = 0;
 
     /** @type {Array<{data: Buffer, noSamples: number}>} */
     this._audioQueue = [];
@@ -62,7 +70,7 @@ class NdiManager {
       this._subscribed = true;
     } catch (err) {
       // Every frame then comes from the capturePage() fallback
-      console.warn("[NdiManager] Frame subscription unavailable:", err.message);
+      console.warn("[Output] Frame subscription unavailable:", err.message);
     }
   }
 
@@ -90,7 +98,7 @@ class NdiManager {
     if (!fresh !== !!this._usingFallback) {
       this._usingFallback = !fresh;
       console.log(
-        `[NdiManager] Window ${this.windowId}: ` +
+        `[Output] Window ${this.windowId}: ` +
           (fresh
             ? "using painted frames"
             : "no painted frames, capturing the page directly"),
@@ -125,41 +133,70 @@ class NdiManager {
   }
 
   /**
-   * Start capturing and sending NDI frames.
-   * @param {string} ndiName  NDI source name visible on the network
-   * @param {number} fps      Target frames per second
-   * @param {number} width    Output width in pixels
-   * @param {number} height   Output height in pixels
-   * @param {boolean} audioEnabled  Whether to send audio frames
+   * Start capturing and sending frames.
+   * @param {object} options
+   * @param {"ndi"|"omt"} [options.protocol]
+   * @param {string} options.name      source name visible on the network
+   * @param {number} options.fps       target frames per second
+   * @param {number} options.width     output width in pixels
+   * @param {number} options.height    output height in pixels
+   * @param {boolean} options.audio    whether to send audio frames
+   * @param {string} [options.quality] OMT encoding quality
    */
-  async start(ndiName, fps, width, height, audioEnabled) {
-    if (!grandi) throw new Error("grandi native module is not available");
+  async start({ protocol = "ndi", name, fps, width, height, audio, quality }) {
+    const Sender = SENDERS[protocol];
+    if (!Sender) throw new Error(`Unknown output protocol "${protocol}"`);
     if (this.running) await this.stop();
 
+    this.protocol = protocol;
     this.fps = fps || 30;
     this.width = width || 1280;
     this.height = height || 720;
-    this.audioEnabled = !!audioEnabled;
+    this.audioEnabled = !!audio;
 
-    this.sender = await grandi.send({
-      name: ndiName,
-      clockVideo: true,
-      clockAudio: false,
-    });
+    this.sender = await Sender.create(name, quality);
+    // A loop from an earlier start() still awaiting a frame must not resume
+    const generation = ++this._generation;
 
     this._audioQueue = [];
+    this._audioLogDone = false;
     this._subscribeFrames();
 
     this.running = true;
     console.log(
-      `[NdiManager] Started sender "${ndiName}" – ${this.width}×${this.height} @ ${this.fps} fps (audio: ${this.audioEnabled})`,
+      `[Output] Started ${this.sender.label} sender "${name}" – ${this.width}×${this.height} @ ${this.fps} fps (audio: ${this.audioEnabled})`,
     );
-    this._loop();
+    this._loop(generation);
+  }
+
+  /** The name receivers list the source under (OMT: "HOST (name)"), or "" */
+  get address() {
+    if (!this.sender || typeof this.sender.address !== "function") return "";
+    try {
+      return this.sender.address();
+    } catch {
+      return "";
+    }
+  }
+
+  /**
+   * Run a send and remember it until it settles, so stop() can wait for it:
+   * libomt must not destroy a sender while a worker thread is still in it.
+   * @private
+   */
+  async _track(promise) {
+    this._inflight.add(promise);
+    try {
+      return await promise;
+    } finally {
+      this._inflight.delete(promise);
+    }
   }
 
   /** @private */
-  async _loop() {
-    if (!this.running || !this.sender) return;
+  async _loop(generation) {
+    const current = () => this.running && generation === this._generation;
+    if (!current() || !this.sender) return;
     if (this.browserWindow.isDestroyed()) {
       await this.stop();
       return;
@@ -167,34 +204,20 @@ class NdiManager {
 
     const t0 = performance.now();
 
-    const ns = process.hrtime.bigint();
-    const timecode = ns / 100n;
-    const timestamp = [
-      Number(ns / 1_000_000_000n),
-      Number(ns % 1_000_000_000n),
-    ];
+    const ts = now100ns();
 
     // ── Video frame ──────────────────────────────────────────────────────
     try {
       const bitmap = await this._currentBitmap();
 
-      await this.sender.video({
-        xres: this.width,
-        yres: this.height,
-        frameRateN: this.fps,
-        frameRateD: 1,
-        pictureAspectRatio: this.width / this.height,
-        frameFormatType: grandi.FrameType.Progressive,
-        lineStrideBytes: this.width * 4,
-        fourCC: grandi.FourCC.BGRA,
-        data: bitmap,
-        timecode,
-        timestamp,
-      });
+      if (!current()) return;
+      await this._track(
+        this.sender.video(bitmap, this.width, this.height, this.fps, ts),
+      );
     } catch (err) {
       if (this.running) {
         console.error(
-          `[NdiManager] Video capture error (window ${this.windowId}):`,
+          `[Output] Video capture error (window ${this.windowId}):`,
           err.message,
         );
       }
@@ -202,12 +225,12 @@ class NdiManager {
 
     // Audio is sent immediately via pushAudio() – no batching here.
 
-    if (!this.running) return;
+    if (!current()) return;
 
     const elapsed = performance.now() - t0;
     const interval = 1000 / this.fps;
     const delay = Math.max(1, interval - elapsed);
-    this._timeout = setTimeout(() => this._loop(), delay);
+    this._timeout = setTimeout(() => this._loop(generation), delay);
   }
 
   /**
@@ -219,7 +242,7 @@ class NdiManager {
   pushAudio(planarBuf, noSamples) {
     if (!this.running || !this.audioEnabled || !this.sender) return;
 
-    // Back-pressure: if the NDI sender can't keep up, drop the oldest chunk
+    // Back-pressure: if the sender can't keep up, drop the oldest chunk
     // to prevent unbounded memory growth and accumulating latency.
     if (this._audioQueue.length >= 8) {
       this._audioQueue.shift();
@@ -235,27 +258,19 @@ class NdiManager {
     while (this._audioQueue.length > 0 && this.running && this.sender) {
       const { data, noSamples } = this._audioQueue.shift();
 
-      const ns = process.hrtime.bigint();
-      const timecode = ns / 100n;
-      const timestamp = [
-        Number(ns / 1_000_000_000n),
-        Number(ns % 1_000_000_000n),
-      ];
-
       try {
-        await this.sender.audio({
-          sampleRate: this._audioSampleRate,
-          noChannels: this._audioChannels,
-          noSamples,
-          channelStrideBytes: noSamples * 4,
-          data,
-          fourCC: grandi.FourCC.FLTp,
-          timecode,
-          timestamp,
-        });
+        await this._track(
+          this.sender.audio(
+            data,
+            noSamples,
+            this._audioSampleRate,
+            this._audioChannels,
+            now100ns(),
+          ),
+        );
         if (!this._audioLogDone) {
           console.log(
-            `[NdiManager] First real audio frame – ${this._audioSampleRate}Hz, ` +
+            `[Output] First real audio frame – ${this._audioSampleRate}Hz, ` +
               `${this._audioChannels}ch, ${noSamples} samples`,
           );
           this._audioLogDone = true;
@@ -263,7 +278,7 @@ class NdiManager {
       } catch (err) {
         if (this.running) {
           console.error(
-            `[NdiManager] Audio send error (window ${this.windowId}):`,
+            `[Output] Audio send error (window ${this.windowId}):`,
             err.message,
           );
         }
@@ -272,7 +287,7 @@ class NdiManager {
     this._audioDraining = false;
   }
 
-  /** Stop capturing and destroy the NDI sender. */
+  /** Stop capturing and destroy the sender. */
   async stop() {
     this.running = false;
     if (this._timeout) {
@@ -281,15 +296,17 @@ class NdiManager {
     }
     this._audioQueue = [];
     this._unsubscribeFrames();
-    if (this.sender) {
-      try {
-        this.sender.destroy();
-      } catch (e) {
-        console.error("[NdiManager] Error destroying sender:", e.message);
-      }
-      this.sender = null;
+    const sender = this.sender;
+    this.sender = null;
+    if (!sender) return;
+    await Promise.allSettled([...this._inflight]);
+    try {
+      sender.destroy();
+    } catch (e) {
+      console.error("[Output] Error destroying sender:", e.message);
     }
   }
 }
 
-module.exports = NdiManager;
+module.exports = OutputManager;
+module.exports.SENDERS = SENDERS;
